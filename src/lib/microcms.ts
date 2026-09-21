@@ -25,6 +25,8 @@ const localArticleModules = import.meta.glob<Article>('../articles/*.json', {
   eager: true,
   import: 'default'
 });
+let articlesPromise: Promise<Article[]> | null = null;
+let recommendedArticlesPromise: Promise<Article[]> | null = null;
 
 function getEnv(name: string) {
   return import.meta.env[name] || process.env[name];
@@ -66,24 +68,41 @@ async function microcmsFetch<T>(path: string): Promise<T | null> {
 }
 
 export async function getArticles() {
-  const remote = await microcmsFetch<MicrocmsListResponse>(`articles?limit=${ARTICLES_FETCH_LIMIT}`);
-  const articles = remote?.contents?.length ? remote.contents : localArticles();
-  return articles.map((article, index) => normalizeArticle(article, String(index)));
+  if (!articlesPromise) {
+    articlesPromise = (async () => {
+      const remote = await microcmsFetch<MicrocmsListResponse>(`articles?limit=${ARTICLES_FETCH_LIMIT}`);
+      const articles = remote?.contents?.length ? remote.contents : localArticles();
+      return articles.map((article, index) => normalizeArticle(article, String(index)));
+    })();
+  }
+
+  return articlesPromise;
 }
 
 export async function getRecommendedArticles() {
-  const remote = await microcmsFetch<MicrocmsListResponse>(
-    `articles?filters=recommend_order[exists]&orders=recommend_order&limit=${ARTICLES_FETCH_LIMIT}`
-  );
+  if (!recommendedArticlesPromise) {
+    recommendedArticlesPromise = (async () => {
+      const remote = await microcmsFetch<MicrocmsListResponse>(
+        `articles?filters=recommend_order[exists]&orders=recommend_order&limit=${ARTICLES_FETCH_LIMIT}`
+      );
 
-  if (remote?.contents?.length) {
-    return remote.contents.map((article, index) => normalizeArticle(article, String(index)));
+      if (remote?.contents?.length) {
+        return remote.contents.map((article, index) => normalizeArticle(article, String(index)));
+      }
+
+      return (await getArticles()).slice(0, 4);
+    })();
   }
 
-  return (await getArticles()).slice(0, 4);
+  return recommendedArticlesPromise;
 }
 
 export async function getArticleById(id: string) {
+  if (articlesPromise) {
+    const cachedArticle = (await articlesPromise).find(article => articleId(article) === String(id));
+    if (cachedArticle) return cachedArticle;
+  }
+
   const remote = await microcmsFetch<Article>(`articles/${encodeURIComponent(id)}`);
   if (remote) return normalizeArticle(remote, id);
 
