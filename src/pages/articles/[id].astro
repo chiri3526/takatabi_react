@@ -474,4 +474,41 @@ const canonical = articlePath(article);
       line-height: 1.5;
     }
   }
+
+  @media (max-width: 600px) {
+    .article-wrap {
+      width: calc(100% - 32px);
+      max-width: 100%;
+    }
+
+    .article-grid,
+    .article-main,
+    .article-content {
+      min-width: 0;
+      max-width: 100%;
+    }
+
+    .article-content {
+      overflow-wrap: anywhere;
+    }
+
+    .article-content :global(img),
+    .article-content :global(iframe),
+    .article-content :global(video),
+    .article-content :global(table),
+    .article-content :global(pre) {
+      max-width: 100%;
+    }
+
+    .article-content :global(img),
+    .article-content :global(iframe),
+    .article-content :global(video) {
+      height: auto;
+    }
+
+    .article-content :global(table) {
+      display: block;
+      overflow-x: auto;
+    }
+  }
 </style>
