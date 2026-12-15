@@ -80,6 +80,12 @@ const LINK_CARD_FETCH_TIMEOUT_MS = 4000;
 const GOOGLE_MAPS_FETCH_TIMEOUT_MS = 12000;
 const LINK_CARD_MAX_HTML_BYTES = 512 * 1024;
 const ZENN_HOME_OG_IMAGE = 'https://static.zenn.studio/images/logo-only-dark.png';
+const LINK_CARD_IMAGE_OVERRIDES: Record<string, LinkCardImage> = {
+  'https://www.gakushubunka.jp/bunsyokan/': {
+    src: 'https://images.microcms-assets.io/assets/beb171ac9d7a445982b78157ed47410c/453cfadb95c84537b07e6e0fb2727a2a/IMG_1833.jpg',
+    kind: 'og'
+  }
+};
 
 function decodeHtmlAttribute(value: string) {
   return value
@@ -213,6 +219,8 @@ function standaloneLinkHrefs(html: string) {
 export async function getStandaloneLinkCardImages(html: string): Promise<Record<string, LinkCardImage>> {
   const hrefs = standaloneLinkHrefs(html);
   const metadata = await Promise.all(hrefs.map(href => {
+    const override = LINK_CARD_IMAGE_OVERRIDES[href];
+    if (override) return [href, override] as const;
     let cached = linkCardMetadataCache.get(href);
     if (!cached) {
       cached = fetchLinkCardImage(href);
