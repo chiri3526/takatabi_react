@@ -73,10 +73,11 @@ export function withToc(content = '') {
   return { toc, html: sanitizeArticleHtml(html) };
 }
 
-export type LinkCardImage = { src: string; kind: 'og' | 'icon' };
+export type LinkCardImage = { src: string; kind: 'og' | 'icon' | 'map' };
 
 const linkCardMetadataCache = new Map<string, Promise<LinkCardImage | null>>();
 const LINK_CARD_FETCH_TIMEOUT_MS = 4000;
+const GOOGLE_MAPS_FETCH_TIMEOUT_MS = 12000;
 const LINK_CARD_MAX_HTML_BYTES = 512 * 1024;
 const ZENN_HOME_OG_IMAGE = 'https://static.zenn.studio/images/logo-only-dark.png';
 
@@ -94,6 +95,16 @@ function htmlAttribute(tag: string, name: string) {
   const match = tag.match(new RegExp(`\\b${escapedName}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i'));
   const value = match?.[1] ?? match?.[2] ?? match?.[3];
   return value === undefined ? '' : decodeHtmlAttribute(value);
+}
+
+function isGoogleMapsUrl(value: string) {
+  const url = safeRemoteUrl(value);
+  if (!url) return false;
+  const hostname = url.hostname.toLowerCase();
+  if (hostname === 'maps.app.goo.gl' || (hostname === 'goo.gl' && url.pathname.toLowerCase().startsWith('/maps'))) return true;
+  if (/^maps\.google\.[a-z.]+$/.test(hostname)) return true;
+  const googleHost = /^(?:www\.)?google\.[a-z.]+$/.test(hostname) || /^www\.google\.[a-z.]+$/.test(hostname);
+  return googleHost && url.pathname.toLowerCase().startsWith('/maps');
 }
 
 function safeRemoteUrl(value: string, base?: string) {
@@ -139,6 +150,8 @@ async function readLimitedHtml(response: Response) {
 async function fetchLinkCardImage(pageHref: string): Promise<LinkCardImage | null> {
   let pageUrl = safeRemoteUrl(pageHref);
   if (!pageUrl) return null;
+  const isMapLink = isGoogleMapsUrl(pageHref);
+  const timeoutMs = isMapLink ? GOOGLE_MAPS_FETCH_TIMEOUT_MS : LINK_CARD_FETCH_TIMEOUT_MS;
   if (pageUrl.hostname === 'zenn.dev' && pageUrl.pathname === '/') {
     return { src: ZENN_HOME_OG_IMAGE, kind: 'og' };
   }
@@ -149,7 +162,7 @@ async function fetchLinkCardImage(pageHref: string): Promise<LinkCardImage | nul
       response = await fetch(pageUrl, {
         headers: { Accept: 'text/html,application/xhtml+xml' },
         redirect: 'manual',
-        signal: AbortSignal.timeout(LINK_CARD_FETCH_TIMEOUT_MS)
+        signal: AbortSignal.timeout(timeoutMs)
       });
       if (response.status < 300 || response.status >= 400) break;
       const location = response.headers.get('location');
@@ -162,16 +175,17 @@ async function fetchLinkCardImage(pageHref: string): Promise<LinkCardImage | nul
     if (!response?.ok || !/html/i.test(response.headers.get('content-type') || '')) return null;
     const html = await readLimitedHtml(response);
     const tags = html.match(/<(?:meta|link)\b[^>]*>/gi) || [];
-    const metaImage = (tag: string, key: 'property' | 'name', value: string) =>
-      tags.find(item => htmlAttribute(item, key).toLowerCase() === value)?.match(/^<meta\b/i)
-        ? htmlAttribute(tags.find(item => htmlAttribute(item, key).toLowerCase() === value) || '', 'content')
-        : '';
+    const metaImage = (key: 'property' | 'name', value: string) => {
+      const metaTag = tags.find(item => /^<meta\b/i.test(item) && htmlAttribute(item, key).toLowerCase() === value);
+      return metaTag ? htmlAttribute(metaTag, 'content') : '';
+    };
 
     const ogImage = metaImage('property', 'og:image') || metaImage('property', 'og:image:url') || metaImage('name', 'twitter:image');
     const faviconTag = tags.find(tag => /^<link\b/i.test(tag) && /(?:^|\s)icon(?:\s|$)/i.test(htmlAttribute(tag, 'rel')));
     const favicon = faviconTag ? htmlAttribute(faviconTag, 'href') : '';
     const resolvedOgImage = ogImage ? safeRemoteUrl(ogImage, pageUrl.href) : null;
-    if (resolvedOgImage) return { src: resolvedOgImage.href, kind: 'og' };
+    if (resolvedOgImage) return { src: resolvedOgImage.href, kind: isMapLink ? 'map' : 'og' };
+    if (isMapLink) return null;
     const resolvedFavicon = favicon ? safeRemoteUrl(favicon, pageUrl.href) : null;
     return resolvedFavicon ? { src: resolvedFavicon.href, kind: 'icon' } : null;
   } catch {
