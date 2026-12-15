@@ -155,7 +155,7 @@ const canonical = articlePath(article);
       const imageMetadata = linkCardImages[url.href];
       if (imageMetadata?.src) {
         const media = document.createElement('span');
-        media.className = `article-link-card__media${imageMetadata.kind === 'icon' ? ' is-icon' : imageMetadata.kind === 'map' ? ' is-map' : ''}`;
+        media.className = `article-link-card__media${imageMetadata.kind === 'icon' ? ' is-icon' : ''}`;
         const image = document.createElement('img');
         image.className = 'article-link-card__image';
         image.src = imageMetadata.src;

@@ -73,7 +73,7 @@ export function withToc(content = '') {
   return { toc, html: sanitizeArticleHtml(html) };
 }
 
-export type LinkCardImage = { src: string; kind: 'og' | 'icon' | 'map' };
+export type LinkCardImage = { src: string; kind: 'og' | 'icon' };
 
 const linkCardMetadataCache = new Map<string, Promise<LinkCardImage | null>>();
 const LINK_CARD_FETCH_TIMEOUT_MS = 4000;
@@ -175,16 +175,19 @@ async function fetchLinkCardImage(pageHref: string): Promise<LinkCardImage | nul
     if (!response?.ok || !/html/i.test(response.headers.get('content-type') || '')) return null;
     const html = await readLimitedHtml(response);
     const tags = html.match(/<(?:meta|link)\b[^>]*>/gi) || [];
-    const metaImage = (key: 'property' | 'name', value: string) => {
-      const metaTag = tags.find(item => /^<meta\b/i.test(item) && htmlAttribute(item, key).toLowerCase() === value);
-      return metaTag ? htmlAttribute(metaTag, 'content') : '';
-    };
+    const metaImage = (tag: string, key: 'property' | 'name', value: string) =>
+      tags.find(item => htmlAttribute(item, key).toLowerCase() === value)?.match(/^<meta\b/i)
+        ? htmlAttribute(tags.find(item => htmlAttribute(item, key).toLowerCase() === value) || '', 'content')
+        : '';
 
-    const ogImage = metaImage('property', 'og:image') || metaImage('property', 'og:image:url') || metaImage('name', 'twitter:image');
+    const mapOgImage = isMapLink
+      ? htmlAttribute(tags.find(item => /^<meta\b/i.test(item) && htmlAttribute(item, 'property').toLowerCase() === 'og:image') || '', 'content')
+      : '';
+    const ogImage = mapOgImage || metaImage('property', 'og:image') || metaImage('property', 'og:image:url') || metaImage('name', 'twitter:image');
     const faviconTag = tags.find(tag => /^<link\b/i.test(tag) && /(?:^|\s)icon(?:\s|$)/i.test(htmlAttribute(tag, 'rel')));
     const favicon = faviconTag ? htmlAttribute(faviconTag, 'href') : '';
     const resolvedOgImage = ogImage ? safeRemoteUrl(ogImage, pageUrl.href) : null;
-    if (resolvedOgImage) return { src: resolvedOgImage.href, kind: isMapLink ? 'map' : 'og' };
+    if (resolvedOgImage) return { src: resolvedOgImage.href, kind: 'og' };
     if (isMapLink) return null;
     const resolvedFavicon = favicon ? safeRemoteUrl(favicon, pageUrl.href) : null;
     return resolvedFavicon ? { src: resolvedFavicon.href, kind: 'icon' } : null;
