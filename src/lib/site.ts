@@ -73,6 +73,139 @@ export function withToc(content = '') {
   return { toc, html: sanitizeArticleHtml(html) };
 }
 
+export type LinkCardImage = { src: string; kind: 'og' | 'icon' };
+
+const linkCardMetadataCache = new Map<string, Promise<LinkCardImage | null>>();
+const LINK_CARD_FETCH_TIMEOUT_MS = 4000;
+const LINK_CARD_MAX_HTML_BYTES = 512 * 1024;
+const ZENN_HOME_OG_IMAGE = 'https://static.zenn.studio/images/logo-only-dark.png';
+
+function decodeHtmlAttribute(value: string) {
+  return value
+    .replace(/&amp;/gi, '&')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&#x27;/gi, "'")
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>');
+}
+
+function htmlAttribute(tag: string, name: string) {
+  const escapedName = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const match = tag.match(new RegExp(`\\b${escapedName}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i'));
+  const value = match?.[1] ?? match?.[2] ?? match?.[3];
+  return value === undefined ? '' : decodeHtmlAttribute(value);
+}
+
+function safeRemoteUrl(value: string, base?: string) {
+  try {
+    const url = new URL(value, base);
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return null;
+    const hostname = url.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    if (!hostname || hostname === 'localhost' || hostname.endsWith('.localhost') || hostname.endsWith('.local') || hostname.endsWith('.internal')) return null;
+    if (/^(0|10|127|169\.254|192\.168|224|2[3-5][0-9])\./.test(hostname)) return null;
+    const private172 = hostname.match(/^172\.(\d+)\./);
+    if (private172 && Number(private172[1]) >= 16 && Number(private172[1]) <= 31) return null;
+    if (hostname === '::1' || hostname.startsWith('fc') || hostname.startsWith('fd') || hostname.startsWith('fe80:')) return null;
+    return url;
+  } catch {
+    return null;
+  }
+}
+
+async function readLimitedHtml(response: Response) {
+  const contentLength = Number(response.headers.get('content-length') || 0);
+  if (contentLength > LINK_CARD_MAX_HTML_BYTES || !response.body) return '';
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let html = '';
+  let bytesRead = 0;
+  while (bytesRead < LINK_CARD_MAX_HTML_BYTES) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    const remaining = LINK_CARD_MAX_HTML_BYTES - bytesRead;
+    const chunk = value.subarray(0, remaining);
+    bytesRead += chunk.byteLength;
+    html += decoder.decode(chunk, { stream: bytesRead < LINK_CARD_MAX_HTML_BYTES });
+    if (chunk.byteLength < value.byteLength) {
+      await reader.cancel();
+      break;
+    }
+  }
+  html += decoder.decode();
+  return html;
+}
+
+async function fetchLinkCardImage(pageHref: string): Promise<LinkCardImage | null> {
+  let pageUrl = safeRemoteUrl(pageHref);
+  if (!pageUrl) return null;
+  if (pageUrl.hostname === 'zenn.dev' && pageUrl.pathname === '/') {
+    return { src: ZENN_HOME_OG_IMAGE, kind: 'og' };
+  }
+
+  try {
+    let response: Response | null = null;
+    for (let redirects = 0; redirects <= 3; redirects += 1) {
+      response = await fetch(pageUrl, {
+        headers: { Accept: 'text/html,application/xhtml+xml' },
+        redirect: 'manual',
+        signal: AbortSignal.timeout(LINK_CARD_FETCH_TIMEOUT_MS)
+      });
+      if (response.status < 300 || response.status >= 400) break;
+      const location = response.headers.get('location');
+      if (!location || redirects === 3) return null;
+      const redirectedUrl = safeRemoteUrl(location, pageUrl.href);
+      if (!redirectedUrl) return null;
+      pageUrl = redirectedUrl;
+    }
+
+    if (!response?.ok || !/html/i.test(response.headers.get('content-type') || '')) return null;
+    const html = await readLimitedHtml(response);
+    const tags = html.match(/<(?:meta|link)\b[^>]*>/gi) || [];
+    const metaImage = (tag: string, key: 'property' | 'name', value: string) =>
+      tags.find(item => htmlAttribute(item, key).toLowerCase() === value)?.match(/^<meta\b/i)
+        ? htmlAttribute(tags.find(item => htmlAttribute(item, key).toLowerCase() === value) || '', 'content')
+        : '';
+
+    const ogImage = metaImage('property', 'og:image') || metaImage('property', 'og:image:url') || metaImage('name', 'twitter:image');
+    const faviconTag = tags.find(tag => /^<link\b/i.test(tag) && /(?:^|\s)icon(?:\s|$)/i.test(htmlAttribute(tag, 'rel')));
+    const favicon = faviconTag ? htmlAttribute(faviconTag, 'href') : '';
+    const resolvedOgImage = ogImage ? safeRemoteUrl(ogImage, pageUrl.href) : null;
+    if (resolvedOgImage) return { src: resolvedOgImage.href, kind: 'og' };
+    const resolvedFavicon = favicon ? safeRemoteUrl(favicon, pageUrl.href) : null;
+    return resolvedFavicon ? { src: resolvedFavicon.href, kind: 'icon' } : null;
+  } catch {
+    return null;
+  }
+}
+
+function standaloneLinkHrefs(html: string) {
+  const hrefs = new Set<string>();
+  const paragraphs = html.match(/<p\b[^>]*>[\s\S]*?<\/p>/gi) || [];
+  for (const paragraph of paragraphs) {
+    const anchors = paragraph.match(/<a\b[^>]*>/gi) || [];
+    const onlyAnchor = paragraph.match(/^<p\b[^>]*>\s*(<a\b[\s\S]*?<\/a>)\s*<\/p>$/i);
+    if (anchors.length !== 1 || !onlyAnchor) continue;
+    const rawHref = htmlAttribute(onlyAnchor[1], 'href');
+    const url = safeRemoteUrl(rawHref);
+    if (url) hrefs.add(url.href);
+  }
+  return [...hrefs].slice(0, 20);
+}
+
+export async function getStandaloneLinkCardImages(html: string): Promise<Record<string, LinkCardImage>> {
+  const hrefs = standaloneLinkHrefs(html);
+  const metadata = await Promise.all(hrefs.map(href => {
+    let cached = linkCardMetadataCache.get(href);
+    if (!cached) {
+      cached = fetchLinkCardImage(href);
+      linkCardMetadataCache.set(href, cached);
+    }
+    return cached.then(image => [href, image] as const);
+  }));
+  return Object.fromEntries(metadata.filter((entry): entry is readonly [string, LinkCardImage] => Boolean(entry[1])));
+}
+
 export function excerptFromArticle(article: { excerpt?: string; content?: string }, fallback = SITE_DESCRIPTION) {
   const source = stripHtml(article.excerpt || article.content || '') || fallback;
   return source.length > 155 ? `${source.slice(0, 152)}...` : source;

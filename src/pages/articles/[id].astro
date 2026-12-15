@@ -2,7 +2,7 @@
 import BaseLayout from '../../layouts/BaseLayout.astro';
 import PostCard from '../../components/PostCard.astro';
 import { getArticleById, getArticles } from '../../lib/microcms';
-import { CATEGORIES, articleId, articlePath, categoryKeyForArticle, categoryPath, excerptFromArticle, formatDate, imageUrl, stripHtml, tagLabels, withToc } from '../../lib/site';
+import { CATEGORIES, articleId, articlePath, categoryKeyForArticle, categoryPath, excerptFromArticle, formatDate, getStandaloneLinkCardImages, imageUrl, stripHtml, tagLabels, withToc } from '../../lib/site';
 
 export async function getStaticPaths() {
   const articles = await getArticles();
@@ -26,6 +26,7 @@ const related = allArticles
   .slice(0, 3);
 const popular = allArticles.filter(item => articleId(item) !== articleId(article)).slice(0, 4);
 const { toc, html } = withToc(article.content || '');
+const linkCardImages = await getStandaloneLinkCardImages(html);
 const tags = tagLabels(article);
 const publishedAt = article.publishedAt || article.createdAt || article.updatedAt;
 const published = formatDate(publishedAt);
@@ -122,7 +123,7 @@ const canonical = articlePath(article);
   </main>
 
   <script is:inline src="https://platform.twitter.com/widgets.js" async></script>
-  <script>
+  <script define:vars={{ linkCardImages }}>
     document.querySelectorAll('.article-content p').forEach(paragraph => {
       const link = paragraph.querySelector('a[href]');
       if (!link || paragraph.childElementCount !== 1 || paragraph.textContent.trim() !== link.textContent.trim()) return;
@@ -151,10 +152,30 @@ const canonical = articlePath(article);
       address.textContent = url.hostname;
       text.append(title, address);
 
-      const domain = document.createElement('span');
-      domain.className = 'article-link-card__domain';
-      domain.textContent = url.hostname;
-      card.append(text, domain);
+      const imageMetadata = linkCardImages[url.href];
+      if (imageMetadata?.src) {
+        const media = document.createElement('span');
+        media.className = `article-link-card__media${imageMetadata.kind === 'icon' ? ' is-icon' : ''}`;
+        const image = document.createElement('img');
+        image.className = 'article-link-card__image';
+        image.src = imageMetadata.src;
+        image.alt = '';
+        image.loading = 'lazy';
+        image.referrerPolicy = 'no-referrer';
+        image.addEventListener('error', () => {
+          media.replaceWith(Object.assign(document.createElement('span'), {
+            className: 'article-link-card__domain',
+            textContent: url.hostname
+          }));
+        }, { once: true });
+        media.appendChild(image);
+        card.append(text, media);
+      } else {
+        const domain = document.createElement('span');
+        domain.className = 'article-link-card__domain';
+        domain.textContent = url.hostname;
+        card.append(text, domain);
+      }
       paragraph.replaceWith(card);
     });
 
@@ -422,6 +443,39 @@ const canonical = articlePath(article);
     overflow-wrap: anywhere;
   }
 
+  .article-content :global(.article-link-card__media) {
+    flex: 0 0 150px;
+    min-height: 122px;
+    overflow: hidden;
+    border-left: 1px solid var(--link-card-border);
+    background: var(--link-card-accent);
+  }
+
+  .article-content :global(.article-link-card__image) {
+    display: block;
+    width: 100%;
+    height: 100%;
+    min-height: 122px;
+    object-fit: cover;
+  }
+
+  .article-content :global(.article-link-card__media.is-icon) {
+    display: grid;
+    place-items: center;
+    padding: 16px;
+  }
+
+  .article-content :global(.article-link-card__image) {
+    object-position: center;
+  }
+
+  .article-content :global(.article-link-card__media.is-icon .article-link-card__image) {
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+    object-fit: contain;
+  }
+
   .article-side {
     position: sticky;
     top: 82px;
@@ -602,6 +656,15 @@ const canonical = articlePath(article);
       flex-basis: 96px;
       padding: 10px;
       font-size: 0.78rem;
+    }
+
+    .article-content :global(.article-link-card__media) {
+      flex-basis: 112px;
+      min-height: 100px;
+    }
+
+    .article-content :global(.article-link-card__image) {
+      min-height: 100px;
     }
 
     .article-content :global(img),
